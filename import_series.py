@@ -20,11 +20,12 @@ RSS_URL = _config.get("IMPORT_RSS_URL", "your_rss_url_here")
 SERIES_KEYWORD = _config.get("IMPORT_SERIES_KEYWORD", "your_keyword_here")
 
 def normalize_text(text):
-    """Removes accents and converts to lowercase for safer matching."""
-    return "".join(
+    """Removes accents, normalizes whitespace, and converts to lowercase."""
+    text = "".join(
         c for c in unicodedata.normalize('NFD', text)
         if unicodedata.category(c) != 'Mn'
-    ).lower()
+    )
+    return " ".join(text.split()).lower()
 
 def import_specific_series():
     print(f"Recherche de la série '{SERIES_KEYWORD}' dans le flux...")
