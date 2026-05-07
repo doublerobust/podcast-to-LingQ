@@ -20,7 +20,7 @@ Compliance: This project is not affiliated with, endorsed by, or sponsored by Li
 - **Automated Feed Discovery**: Monitors a Dropbox folder for new podcast links (shared from a phone). Supports `.url` and `.txt` files.
 - **Apple Podcasts Support**: Automatically resolves Apple Podcast links to their native RSS feed URLs.
 - **High-Quality Transcription**: Uses `faster-whisper` (`large-v3-turbo`) on GPU for fast and accurate transcription.
-- **AI-Powered Ad Trimming**: Integrates with local LLMs (via LM Studio) to isolate target language content.
+- **AI-Powered content isolation**: Integrates with local LLMs (via LM Studio) to isolate target language content.
 - **Audio Optimization**: Automatically compresses and transcodes audio using FFmpeg to ensure compatibility and stay within LingQ's file size limits.
 - **Direct LingQ Upload**: Uploads the transcribed text and optimized audio directly to your LingQ account as private lessons.
 - **Series Bulk Import**: Includes a dedicated script to import entire series or multiple episodes from a specific feed based on keywords.
@@ -77,7 +77,7 @@ python import_series.py
 3.  **Download**: The latest episode is downloaded from each RSS feed.
 4.  **Compress**: FFmpeg reduces the audio bitrate and converts it to mono.
 5.  **Transcribe**: `faster-whisper` generates a transcript and timestamps.
-6.  **Trim**: `detect_commercial_boundaries()` sends transcript segments to LM Studio to trim to target language content only, which are then trimmed using FFmpeg.
+6.  **Trim**: `isolate_language_content()` sends transcript segments to LM Studio to trim to target language content only, which are then trimmed using FFmpeg.
 7.  **Upload**: The final transcript and audio are uploaded to LingQ via their API.
 
 ## File Structure

@@ -158,9 +158,9 @@ def transcribe_audio(model, audio_path):
         f.write(full_text)
     return full_text, segments
 
-def detect_commercial_boundaries(segments):
-    """Uses local AI via LM Studio to detect obvious English commercial boundaries using relative indexing."""
-    print("Analyzing transcript for obvious English commercials (decoupled indexing)...")
+def isolate_language_content(segments):
+    """Uses local AI via LM Studio to isolate target language content by detecting and removing foreign segments."""
+    print("Analyzing transcript for language content isolation (decoupled indexing)...")
     
     # Capture windows (first 120s and last 120s)
     start_buffer = [s for s in segments if s["start"] < 120]
@@ -227,10 +227,10 @@ Return ONLY a JSON object: {{"relative_start_index": X, "relative_end_index": Y}
             start_time = segments[global_start_idx]["start"]
             end_time = segments[global_end_idx]["end"]
             
-            print(f"  -> Commercials detected! Trimming from {start_time:.2f}s to {end_time:.2f}s")
+            print(f"  -> Content isolation successful! Trimming from {start_time:.2f}s to {end_time:.2f}s")
             return start_time, end_time
     except Exception as e:
-        print(f"  -> Commercial detection failed: {e}")
+        print(f"  -> Content isolation failed: {e}")
     
     return 0, segments[-1]["end"]
 
@@ -340,8 +340,8 @@ if __name__ == "__main__":
             # FIXED: We pass the pre-loaded model and use the full returned string
             final_text, segments = transcribe_audio(whisper_model, audio_path)
             
-            # --- EXPERIMENTAL: Commercial Removal ---
-            trim_start, trim_end = detect_commercial_boundaries(segments)
+            # --- EXPERIMENTAL: Language Content Isolation ---
+            trim_start, trim_end = isolate_language_content(segments)
             
             # Validation: Ensure the resulting duration is not suspiciously short
             original_duration = segments[-1]["end"]
