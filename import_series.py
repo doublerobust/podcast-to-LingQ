@@ -8,12 +8,14 @@ from main import (
     transcribe_audio, 
     upload_to_lingq, 
     whisper_model, 
-    TRANSCRIPT_DIR
+    TRANSCRIPT_DIR,
+    load_config
 )
 
-# Le flux RSS parent contenant les émissions
-RSS_URL = "https://radiofrance-podcast.net/podcast09/podcast_31f52f44-62e2-4d7e-b6f4-52d038ea5d0d.xml"
-SERIES_KEYWORD = "La peste fut-elle"
+# Load dynamic configuration from private file
+_config = load_config()
+RSS_URL = _config.get("IMPORT_RSS_URL", "your_rss_url_here")
+SERIES_KEYWORD = _config.get("IMPORT_SERIES_KEYWORD", "your_keyword_here")
 
 def import_specific_series():
     print(f"Recherche de la série '{SERIES_KEYWORD}' dans le flux...")

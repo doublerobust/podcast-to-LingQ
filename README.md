@@ -18,7 +18,7 @@ Compliance: This project is not affiliated with, endorsed by, or sponsored by Li
 - **Automated Feed Discovery**: Monitors a Dropbox folder for new podcast links (shared from a phone). Supports `.url` and `.txt` files.
 - **Apple Podcasts Support**: Automatically resolves Apple Podcast links to their native RSS feed URLs.
 - **High-Quality Transcription**: Uses `faster-whisper` (`large-v3-turbo`) on GPU for fast and accurate transcription.
-- **AI-Powered Ad Trimming**: Integrates with local LLMs (via LM Studio) to detect and remove English commercials from French podcasts.
+- **AI-Powered Ad Trimming**: Integrates with local LLMs (via LM Studio) to isolate target language content.
 - **Audio Optimization**: Automatically compresses and transcodes audio using FFmpeg to ensure compatibility and stay within LingQ's file size limits.
 - **Direct LingQ Upload**: Uploads the transcribed text and optimized audio directly to your LingQ account as private lessons.
 - **Series Bulk Import**: Includes a dedicated script to import entire series or multiple episodes from a specific feed based on keywords.
@@ -28,7 +28,7 @@ Compliance: This project is not affiliated with, endorsed by, or sponsored by Li
 - **Python 3.10+**
 - **FFmpeg**: Must be installed and available in your system PATH.
 - **NVIDIA GPU**: Required for `faster-whisper` GPU acceleration (CUDA).
-- **LM Studio**: Required for the experimental commercial removal feature (running a local model like `gemma-4-e4b` or similar).
+- **LM Studio**: Required for the experimental target language isolation feature (running a local model like `gemma-4-e4b` or similar).
 - **Dropbox**: Optional, used for the phone-to-PC workflow.
 
 ### Dependencies

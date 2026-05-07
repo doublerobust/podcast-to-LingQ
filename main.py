@@ -9,11 +9,25 @@ import json
 import rss_extractor
 
 # --- CONFIGURATION ---
+def load_config():
+    """Loads configuration from a private file in the .venv directory."""
+    config = {}
+    config_path = os.path.join(".venv", "personal.txt")
+    if os.path.exists(config_path):
+        with open(config_path, "r") as f:
+            for line in f:
+                if "=" in line and not line.startswith("#"):
+                    key, value = line.split("=", 1)
+                    config[key.strip()] = value.strip().strip('"').strip("'")
+    return config
+
+_config = load_config()
+
 # Path to the folder where you forward Apple Podcasts from your phone
-DROPBOX_INBOX = r"C:\Users\shent\Dropbox\Podcasts"
+DROPBOX_INBOX = _config.get("DROPBOX_INBOX", os.path.expanduser(os.path.join("~", "Dropbox", "Podcasts")))
 # Permanent list of your subscribed RSS feeds
 FEEDS_FILE = "feeds.txt"
-LINGQ_API_TOKEN = "f47fb765f267357b2b94cdc693f6497dd31f454e"
+LINGQ_API_TOKEN = _config.get("LINGQ_API_TOKEN", "your_token_here")
 WHISPER_MODEL_SIZE = "large-v3-turbo"  # options: tiny, base, small, medium, large-v3
 AUDIO_DIR = "downloads"
 TRANSCRIPT_DIR = "transcripts"
