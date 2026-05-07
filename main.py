@@ -14,7 +14,7 @@ def load_config():
     config = {}
     config_path = os.path.join(".venv", "personal.txt")
     if os.path.exists(config_path):
-        with open(config_path, "r") as f:
+        with open(config_path, "r", encoding="utf-8") as f:
             for line in f:
                 if "=" in line and not line.startswith("#"):
                     key, value = line.split("=", 1)

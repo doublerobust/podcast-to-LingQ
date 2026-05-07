@@ -1,5 +1,7 @@
 import os
 import feedparser
+import requests
+import unicodedata
 
 # L'importation magique : on réutilise toutes vos fonctions optimisées !
 from main import (
@@ -17,12 +19,26 @@ _config = load_config()
 RSS_URL = _config.get("IMPORT_RSS_URL", "your_rss_url_here")
 SERIES_KEYWORD = _config.get("IMPORT_SERIES_KEYWORD", "your_keyword_here")
 
+def normalize_text(text):
+    """Removes accents and converts to lowercase for safer matching."""
+    return "".join(
+        c for c in unicodedata.normalize('NFD', text)
+        if unicodedata.category(c) != 'Mn'
+    ).lower()
+
 def import_specific_series():
     print(f"Recherche de la série '{SERIES_KEYWORD}' dans le flux...")
-    feed = feedparser.parse(RSS_URL)
     
-    # Isoler tous les épisodes correspondants au mot-clé
-    episodes = [entry for entry in feed.entries if SERIES_KEYWORD.lower() in entry.title.lower()]
+    # Fetch feed explicitly with UTF-8 to avoid encoding issues
+    response = requests.get(RSS_URL)
+    response.encoding = 'utf-8'
+    feed = feedparser.parse(response.text)
+    
+    # Isoler tous les épisodes correspondants au mot-clé (normalized)
+    episodes = [
+        entry for entry in feed.entries 
+        if normalize_text(SERIES_KEYWORD) in normalize_text(entry.title)
+    ]
     
     # Inverser la liste pour commencer chronologiquement par l'épisode 1/5
     episodes.reverse()
