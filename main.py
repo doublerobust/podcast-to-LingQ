@@ -5,6 +5,7 @@ from faster_whisper import WhisperModel
 import sys
 import subprocess
 import re
+import json
 import rss_extractor
 
 # --- CONFIGURATION ---
@@ -18,6 +19,10 @@ AUDIO_DIR = "downloads"
 TRANSCRIPT_DIR = "transcripts"
 DEVICE = "cuda"
 COMPUTE_TYPE = "float16"
+
+# LM Studio Configuration
+LM_STUDIO_URL = "http://localhost:1234/v1"
+LM_STUDIO_MODEL = "google/gemma-4-e4b"
 
 # Ensure directories exist
 os.makedirs(AUDIO_DIR, exist_ok=True)
@@ -56,9 +61,6 @@ def clean_filename(title):
     """Safely strips out invalid Windows filename characters."""
     return re.sub(r'[\\/*?:"<>|]', "", title.strip())
 
-def strip_timestamps(text):
-    # This regex removes things like [12.45s -> 15.00s]
-    return re.sub(r'\[\d+\.\d+s -> \d+\.\d+s\]\s*', '', text)
 
 def compress_audio(input_path, target_bitrate="64k"):
     """Compresses the audio file using FFmpeg to reduce file size."""
@@ -119,20 +121,130 @@ def transcribe_audio(model, audio_path):
     print(f"Transcribing {audio_path} on GPU (Forcing French)...")
     
     # Force language="fr" to prevent accidental translations
-    segments, info = model.transcribe(
+    segments_gen, info = model.transcribe(
         audio_path, 
         beam_size=5, 
         vad_filter=True, 
         language="fr" 
     )
     
-    # segments are joined without timestamps here
-    full_text = " ".join([segment.text for segment in segments])
+    # Convert generator to list to allow multiple passes
+    segments = []
+    for segment in segments_gen:
+        segments.append({
+            "start": segment.start,
+            "end": segment.end,
+            "text": segment.text
+        })
+    
+    full_text = " ".join([s["text"] for s in segments])
     
     transcript_path = os.path.join(TRANSCRIPT_DIR, os.path.basename(audio_path).replace(".mp3", ".txt"))
     with open(transcript_path, "w", encoding="utf-8") as f:
         f.write(full_text)
-    return full_text
+    return full_text, segments
+
+def detect_commercial_boundaries(segments):
+    """Uses local AI via LM Studio to detect obvious English commercial boundaries using relative indexing."""
+    print("Analyzing transcript for obvious English commercials (decoupled indexing)...")
+    
+    # Capture windows (first 120s and last 120s)
+    start_buffer = [s for s in segments if s["start"] < 120]
+    total_duration = segments[-1]["end"]
+    end_buffer = [s for s in segments if s["end"] > total_duration - 120]
+    
+    # Use RELATIVE indices for each block to avoid confusing the model
+    start_text = "\n".join([f"[{i}] {s['text']}" for i, s in enumerate(start_buffer)])
+    end_text = "\n".join([f"[{i}] {s['text']}" for i, s in enumerate(end_buffer)])
+    
+    prompt = f"""Analyze these two separate blocks of transcript segments from a French podcast.
+Identify if there are OBVIOUS ENGLISH ADS that should be removed.
+
+BLOCK 1: START OF PODCAST (Relative indices [0] to [{len(start_buffer)-1}])
+{start_text}
+
+BLOCK 2: END OF PODCAST (Relative indices [0] to [{len(end_buffer)-1}])
+{end_text}
+
+TASK:
+1. In BLOCK 1, find the relative index of the FIRST segment that is actual French content.
+   - If it starts in French, return 0.
+   - If it starts with an English ad, return the first French segment's index.
+2. In BLOCK 2, find the relative index of the LAST segment that is actual French content.
+   - If it ends in French, return {len(end_buffer)-1}.
+   - If there is an English ad at the very end, return the index of the last French segment.
+
+RULES:
+- ONLY cut clear English ads. 
+- The main podcast is in FRENCH. Keep "Bonjour", "Bienvenue", "Le Monde", etc.
+- If unsure, return 0 for start and {len(end_buffer)-1} for end.
+
+Return ONLY a JSON object: {{"relative_start_index": X, "relative_end_index": Y}}"""
+
+    try:
+        response = requests.post(
+            f"{LM_STUDIO_URL}/chat/completions",
+            json={
+                "model": LM_STUDIO_MODEL,
+                "messages": [
+                    {"role": "system", "content": "You are a helpful assistant that returns only JSON."},
+                    {"role": "user", "content": prompt}
+                ],
+                "temperature": 0.1
+            },
+            timeout=60
+        )
+        response.raise_for_status()
+        res_json = response.json()
+        content = res_json['choices'][0]['message']['content']
+        
+        # Extract JSON from potential markdown blocks
+        match = re.search(r'\{.*\}', content, re.DOTALL)
+        if match:
+            data = json.loads(match.group())
+            
+            rel_start = int(data.get("relative_start_index", 0))
+            rel_end = int(data.get("relative_end_index", len(end_buffer) - 1))
+            
+            # Map relative indices back to global segment indices
+            global_start_idx = max(0, min(rel_start, len(start_buffer) - 1))
+            global_end_idx = max(0, min(len(segments) - len(end_buffer) + rel_end, len(segments) - 1))
+            
+            start_time = segments[global_start_idx]["start"]
+            end_time = segments[global_end_idx]["end"]
+            
+            print(f"  -> Commercials detected! Trimming from {start_time:.2f}s to {end_time:.2f}s")
+            return start_time, end_time
+    except Exception as e:
+        print(f"  -> Commercial detection failed: {e}")
+    
+    return 0, segments[-1]["end"]
+
+def trim_audio(input_path, start_time, end_time):
+    """Trims the audio file using FFmpeg."""
+    print(f"Trimming audio: {start_time:.2f}s to {end_time:.2f}s...")
+    trimmed_path = input_path.replace(".mp3", "_trimmed.mp3")
+    
+    # Use -ss before -i for faster seeking, but it might be less precise. 
+    # For podcast ads, precision within a second is usually fine.
+    duration = end_time - start_time
+    command = [
+        "ffmpeg", "-y",
+        "-ss", str(start_time),
+        "-i", input_path,
+        "-t", str(duration),
+        "-c", "copy", # Fast trim without re-encoding
+        trimmed_path
+    ]
+    
+    try:
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.replace(trimmed_path, input_path)
+        print("Trimming successful!")
+        return True
+    except Exception as e:
+        print(f"Trimming failed: {e}")
+        return False
 
 def upload_to_lingq(title, audio_path, raw_text):
     print(f"Uploading to LingQ: {title}...")
@@ -212,7 +324,31 @@ if __name__ == "__main__":
             # Download and Process
             title, audio_path = download_latest_episode(latest) # Assumes standard downloader
             # FIXED: We pass the pre-loaded model and use the full returned string
-            final_text = transcribe_audio(whisper_model, audio_path)
+            final_text, segments = transcribe_audio(whisper_model, audio_path)
+            
+            # --- EXPERIMENTAL: Commercial Removal ---
+            trim_start, trim_end = detect_commercial_boundaries(segments)
+            
+            # Validation: Ensure the resulting duration is not suspiciously short
+            original_duration = segments[-1]["end"]
+            trimmed_duration = trim_end - trim_start
+            
+            # If the trimmed version is less than 50% of the original, it's likely a mistake
+            if trimmed_duration < (original_duration * 0.5):
+                print(f"  -> Trimming rejected! Resulting duration ({trimmed_duration:.2f}s) is too short compared to original ({original_duration:.2f}s).")
+                trim_start = 0
+                trim_end = original_duration
+
+            if trim_start > 0 or trim_end < segments[-1]["end"]:
+                if trim_audio(audio_path, trim_start, trim_end):
+                    # Update final_text to match trimmed audio
+                    trimmed_segments = [s for s in segments if s["start"] >= trim_start and s["end"] <= trim_end]
+                    final_text = " ".join([s["text"] for s in trimmed_segments])
+                    
+                    # Update transcript file
+                    with open(transcript_path, "w", encoding="utf-8") as f:
+                        f.write(final_text)
+            # ----------------------------------------
             
             if upload_to_lingq(title, audio_path, final_text):
                 print(f"Workflow successful for {title}!")
