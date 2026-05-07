@@ -2,6 +2,8 @@
 
 This project automates the process of discovering, downloading, transcribing, and uploading podcast episodes to LingQ. It is specifically designed to facilitate language learning (currently configured for French) by turning audio content into interactive lessons.
 
+You can also run run_podcasts.bat as scheduled task as setup in Windows task scheduler for daily silent update of LingQ lessons.
+
 # Legal & Ethical Considerations
 Educational and Personal Use Only This project is designed strictly as a personal tool for language acquisition and educational research. It is intended to help language learners engage with audio content through the LingQ platform.
 
