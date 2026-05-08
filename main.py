@@ -7,6 +7,7 @@ import subprocess
 import re
 import json
 import rss_extractor
+import lm_studio
 
 # --- CONFIGURATION ---
 def load_config():
@@ -36,7 +37,7 @@ COMPUTE_TYPE = "float16"
 
 # LM Studio Configuration
 LM_STUDIO_URL = "http://localhost:1234/v1"
-LM_STUDIO_MODEL = "google/gemma-4-e4b"
+LM_STUDIO_MODEL_DEFAULT = "google/gemma-4-e4b"
 
 # Ensure directories exist
 os.makedirs(AUDIO_DIR, exist_ok=True)
@@ -161,6 +162,9 @@ def transcribe_audio(model, audio_path):
 def isolate_language_content(segments):
     """Uses local AI via LM Studio to isolate target language content by detecting and removing foreign segments."""
     print("Analyzing transcript for language content isolation (decoupled indexing)...")
+
+    # Dynamically resolve the model to use
+    active_model = lm_studio.ensure_model_ready(LM_STUDIO_URL, LM_STUDIO_MODEL_DEFAULT)
     
     # Capture windows (first 120s and last 120s)
     start_buffer = [s for s in segments if s["start"] < 120]
@@ -199,7 +203,7 @@ Return ONLY a JSON object: {{"relative_start_index": X, "relative_end_index": Y}
         response = requests.post(
             f"{LM_STUDIO_URL}/chat/completions",
             json={
-                "model": LM_STUDIO_MODEL,
+                "model": active_model,
                 "messages": [
                     {"role": "system", "content": "You are a helpful assistant that returns only JSON."},
                     {"role": "user", "content": prompt}
