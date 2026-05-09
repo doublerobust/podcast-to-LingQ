@@ -159,17 +159,39 @@ def transcribe_audio(model, audio_path):
         f.write(full_text)
     return full_text, segments
 
-def isolate_language_content(segments):
+def isolate_language_content(model, audio_path, segments):
     """Uses local AI via LM Studio to isolate target language content by detecting and removing foreign segments."""
     print("Analyzing transcript for language content isolation (decoupled indexing)...")
 
     # Dynamically resolve the model to use
     active_model = lm_studio.ensure_model_ready(LM_STUDIO_URL, LM_STUDIO_MODEL_DEFAULT)
     
-    # Capture windows (first 120s and last 120s)
-    start_buffer = [s for s in segments if s["start"] < 120]
     total_duration = segments[-1]["end"]
-    end_buffer = [s for s in segments if s["end"] > total_duration - 120]
+    
+    # Re-transcribe first/last 120s WITHOUT language forcing for accurate ad detection
+    # This ensures English ads show up as English, not garbled French.
+    def get_buffer_segments(start_time, end_time):
+        temp_audio = f"temp_buffer_{int(start_time)}.mp3"
+        try:
+            cmd = ["ffmpeg", "-y", "-ss", str(start_time), "-i", audio_path, "-t", str(end_time - start_time), "-c", "copy", temp_audio]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            
+            # Transcribe without language="fr"
+            gen, info = model.transcribe(temp_audio, beam_size=5, vad_filter=True)
+            buf_segs = []
+            for s in gen:
+                buf_segs.append({"start": start_time + s.start, "end": start_time + s.end, "text": s.text})
+            return buf_segs
+        finally:
+            if os.path.exists(temp_audio): os.remove(temp_audio)
+
+    print("  -> Re-transcribing buffers for ad detection (natural language detection)...")
+    start_buffer = get_buffer_segments(0, 120)
+    end_buffer = get_buffer_segments(max(0, total_duration - 120), total_duration)
+
+    # If re-transcription failed for some reason, fallback to original segments
+    if not start_buffer: start_buffer = [s for s in segments if s["start"] < 120]
+    if not end_buffer: end_buffer = [s for s in segments if s["end"] > total_duration - 120]
     
     # Use RELATIVE indices for each block to avoid confusing the model
     start_text = "\n".join([f"[{i}] {s['text']}" for i, s in enumerate(start_buffer)])
@@ -224,12 +246,13 @@ Return ONLY a JSON object: {{"relative_start_index": X, "relative_end_index": Y}
             rel_start = int(data.get("relative_start_index", 0))
             rel_end = int(data.get("relative_end_index", len(end_buffer) - 1))
             
-            # Map relative indices back to global segment indices
-            global_start_idx = max(0, min(rel_start, len(start_buffer) - 1))
-            global_end_idx = max(0, min(len(segments) - len(end_buffer) + rel_end, len(segments) - 1))
+            # Use timestamps from the re-transcribed buffer segments directly
+            # This is more accurate than mapping back to original (forced) segments
+            start_idx = max(0, min(rel_start, len(start_buffer) - 1))
+            end_idx = max(0, min(rel_end, len(end_buffer) - 1))
             
-            start_time = segments[global_start_idx]["start"]
-            end_time = segments[global_end_idx]["end"]
+            start_time = start_buffer[start_idx]["start"]
+            end_time = end_buffer[end_idx]["end"]
             
             print(f"  -> Content isolation successful! Trimming from {start_time:.2f}s to {end_time:.2f}s")
             return start_time, end_time
@@ -345,7 +368,7 @@ if __name__ == "__main__":
             final_text, segments = transcribe_audio(whisper_model, audio_path)
             
             # --- EXPERIMENTAL: Language Content Isolation ---
-            trim_start, trim_end = isolate_language_content(segments)
+            trim_start, trim_end = isolate_language_content(whisper_model, audio_path, segments)
             
             # Validation: Ensure the resulting duration is not suspiciously short
             original_duration = segments[-1]["end"]
