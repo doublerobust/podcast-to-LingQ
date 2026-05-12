@@ -166,6 +166,10 @@ def isolate_language_content(model, audio_path, segments):
     # Dynamically resolve the model to use
     active_model = lm_studio.ensure_model_ready(LM_STUDIO_URL, LM_STUDIO_MODEL_DEFAULT)
     
+    if not active_model:
+        print(f"  [LM Studio] No model available. Falling back to heuristic-based ad detection...")
+        return _heuristic_ad_detection(model, audio_path, segments)
+    
     total_duration = segments[-1]["end"]
     
     # Re-transcribe first/last 120s WITHOUT language forcing for accurate ad detection
@@ -260,6 +264,122 @@ Return ONLY a JSON object: {{"relative_start_index": X, "relative_end_index": Y}
         print(f"  -> Content isolation failed: {e}")
     
     return 0, segments[-1]["end"]
+
+def _heuristic_ad_detection(model, audio_path, segments):
+    """Heuristic-based English ad detection when LLM is unavailable.
+    
+    Uses simple language heuristics on the re-transcribed buffer segments:
+    - High ASCII ratio (English text is pure ASCII)
+    - Presence of common English words/phrases in ads
+    - Length and continuity patterns typical of ad content
+    
+    Returns (start_time, end_time) for trimming.
+    """
+    total_duration = segments[-1]["end"]
+    
+    def get_buffer_segments(start_time, end_time):
+        temp_audio = f"temp_buffer_heuristic_{int(start_time)}.mp3"
+        try:
+            cmd = ["ffmpeg", "-y", "-ss", str(start_time), "-i", audio_path, "-t", str(end_time - start_time), "-c", "copy", temp_audio]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            
+            gen, info = model.transcribe(temp_audio, beam_size=5, vad_filter=True)
+            buf_segs = []
+            for s in gen:
+                buf_segs.append({"start": start_time + s.start, "end": start_time + s.end, "text": s.text})
+            return buf_segs
+        finally:
+            if os.path.exists(temp_audio): os.remove(temp_audio)
+
+    print("  -> Running heuristic-based ad detection (no LLM available)...")
+    
+    start_buffer = get_buffer_segments(0, 120)
+    end_buffer = get_buffer_segments(max(0, total_duration - 120), total_duration)
+    
+    if not start_buffer or not end_buffer:
+        print("  -> Buffer re-transcription failed. Skipping ad detection.")
+        return 0, segments[-1]["end"]
+
+    # English detection heuristics — improved with block-based analysis
+    
+    def english_probability(text):
+        """Estimate probability that text is English (not French)."""
+        if not text.strip():
+            return 0.0
+        
+        # Rule 1: Pure ASCII ratio (French text almost always has accented chars)
+        ascii_ratio = sum(1 for c in text if ord(c) < 128) / max(len(text), 1)
+        
+        # Rule 2: Common French words presence — if found, likely French
+        french_words = {"le", "la", "les", "de", "du", "des", "un", "une", 
+                       "est", "sont", "pour", "avec", "dans", "ce", "que",
+                       "qui", "il", "elle", "nous", "vous", "leur", "ses",
+                       "mon", "ton", "son", "ma", "ta", "sa", "mes", "tes"}
+        text_lower = text.lower()
+        french_word_count = sum(1 for w in french_words if f" {w} " in f" {text_lower} ")
+        
+        # Rule 3: Common English ad phrases
+        english_ad_phrases = [
+            "free", "download", "start for free", "visit", "learn more",
+            "healthcare", "optum", "monday.com", "express scripts",
+            "pharmacy", "medication", "side effects", "interactions",
+            "shipping", "refills", "mobile app", "get started",
+            "close your eyes", "focus", "relax", "breathe",
+            "open your eyes", "hello", "hi, thanks for calling"
+        ]
+        english_ad_count = sum(1 for p in english_ad_phrases if p.lower() in text_lower)
+        
+        # Rule 4: Word count — English ads tend to be longer continuous blocks
+        word_count = len(text.split())
+        
+        # Calculate probability
+        prob = 0.0
+        
+        # High ASCII + no French words = suspicious (likely English)
+        if ascii_ratio > 0.95 and french_word_count == 0:
+            prob += 0.6
+        
+        # Has English ad phrases
+        if english_ad_count > 0:
+            prob += min(english_ad_count * 0.15, 0.4)
+        
+        return min(prob, 1.0)
+
+    # Detect continuous blocks of English at start
+    english_block_length = 0
+    first_french_idx = 0
+    
+    for i, seg in enumerate(start_buffer):
+        prob = english_probability(seg["text"])
+        if prob > 0.5:
+            english_block_length += 1
+        else:
+            # If we had a significant English block before this French segment, mark it
+            if english_block_length >= 3:  # At least 3 consecutive English segments = ad
+                first_french_idx = i
+                break
+            english_block_length = 0
+    
+    # Detect continuous blocks of English at end (reverse)
+    last_french_idx = len(end_buffer) - 1
+    english_block_length = 0
+    
+    for i in range(len(end_buffer) - 1, -1, -1):
+        prob = english_probability(end_buffer[i]["text"])
+        if prob > 0.5:
+            english_block_length += 1
+        else:
+            if english_block_length >= 3:
+                last_french_idx = i
+                break
+            english_block_length = 0
+
+    start_time = start_buffer[first_french_idx]["start"]
+    end_time = end_buffer[last_french_idx]["end"]
+    
+    print(f"  -> Heuristic detection: trimming from {start_time:.2f}s to {end_time:.2f}s")
+    return start_time, end_time
+
 
 def trim_audio(input_path, start_time, end_time):
     """Trims the audio file using FFmpeg."""

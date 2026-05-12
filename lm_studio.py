@@ -48,6 +48,7 @@ def ensure_model_ready(base_url, default_model):
     Ensures a model is ready for use.
     If any model is already loaded, returns that model's ID.
     If no model is loaded, attempts to load the default_model.
+    Returns None if no model can be made available.
     """
     loaded_models = get_loaded_models(base_url)
     
@@ -56,16 +57,34 @@ def ensure_model_ready(base_url, default_model):
         print(f"  [LM Studio] Found loaded model: {active_model}. Using it.")
         return active_model
     
-    print(f"  [LM Studio] No models loaded.")
+    print(f"  [LM Studio] No models loaded. Attempting to load default...")
     if load_model(base_url, default_model):
-        # Verify it's loaded now
-        loaded_models = get_loaded_models(base_url)
-        if loaded_models:
-            print(f"  [LM Studio] Model {loaded_models[0]} is now ready.")
-            return loaded_models[0]
-        else:
-            # If still not in list, return the default_model and hope the next request works
-            return default_model
+        # Wait and verify the model is actually loaded (up to 30 seconds)
+        for i in range(15):
+            time.sleep(2)
+            loaded_models = get_loaded_models(base_url)
+            if loaded_models:
+                print(f"  [LM Studio] Model {loaded_models[0]} is now ready.")
+                return loaded_models[0]
+        
+        # If still not in list after waiting, try a test request to see if it works anyway
+        print(f"  [LM Studio] Model not in /models list yet. Testing chat endpoint...")
+        try:
+            resp = requests.post(
+                f"{base_url}/chat/completions",
+                json={
+                    "model": default_model,
+                    "messages": [{"role": "user", "content": "test"}],
+                    "max_tokens": 1
+                },
+                timeout=30
+            )
+            if resp.status_code == 200:
+                print(f"  [LM Studio] Model {default_model} works via chat endpoint.")
+                return default_model
+        except Exception as test_err:
+            print(f"  [LM Studio] Test request failed: {test_err}")
     
-    # Fallback to the default_model ID if loading failed (request might still work if LM Studio is in a weird state)
-    return default_model
+    # Loading completely failed - return None to signal the caller
+    print(f"  [LM Studio] WARNING: Could not load any model. Ad detection will be skipped.")
+    return None
