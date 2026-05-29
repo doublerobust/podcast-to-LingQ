@@ -177,15 +177,29 @@ def isolate_language_content(model, audio_path, segments):
     def get_buffer_segments(start_time, end_time):
         temp_audio = f"temp_buffer_{int(start_time)}.mp3"
         try:
-            cmd = ["ffmpeg", "-y", "-ss", str(start_time), "-i", audio_path, "-t", str(end_time - start_time), "-c", "copy", temp_audio]
-            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # Use re-encoding instead of -c copy for frame-accurate seeking.
+            # -ss before -i with -c copy can skip to nearest keyframe (several seconds off),
+            # causing the buffer to grab wrong audio content and miss English ads.
+            cmd = ["ffmpeg", "-y", "-ss", str(start_time), "-i", audio_path, "-t", str(end_time - start_time), "-c:a", "libmp3lame", "-q:a", "2", temp_audio]
+            result = subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             
-            # Transcribe without language="fr"
+            # Validate the extracted buffer has content (not empty/corrupt)
+            file_size = os.path.getsize(temp_audio) if os.path.exists(temp_audio) else 0
+            if file_size < 100:
+                print(f"    -> Buffer extraction warning: temp file too small ({file_size} bytes), retrying...")
+                cmd = ["ffmpeg", "-y", "-ss", str(start_time), "-i", audio_path, "-t", str(end_time - start_time), "-c:a", "aac", "-b:a", "64k", temp_audio]
+                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            
+            # Transcribe without language="fr" to get natural language detection
             gen, info = model.transcribe(temp_audio, beam_size=5, vad_filter=True)
-            buf_segs = []
-            for s in gen:
+            buf_segs = list(gen)  # Convert generator to list for multiple passes
+            
+            if not buf_segs:
+                print(f"    -> Buffer re-transcription returned empty segments")
+            
+            for s in buf_segs:
                 buf_segs.append({"start": start_time + s.start, "end": start_time + s.end, "text": s.text})
-            return buf_segs
+            return buf_segs if buf_segs else None
         finally:
             if os.path.exists(temp_audio): os.remove(temp_audio)
 
@@ -194,36 +208,45 @@ def isolate_language_content(model, audio_path, segments):
     end_buffer = get_buffer_segments(max(0, total_duration - 120), total_duration)
 
     # If re-transcription failed for some reason, fallback to original segments
-    if not start_buffer: start_buffer = [s for s in segments if s["start"] < 120]
-    if not end_buffer: end_buffer = [s for s in segments if s["end"] > total_duration - 120]
+    if not start_buffer: 
+        print("    -> Start buffer empty, falling back to forced-French segments")
+        start_buffer = [s for s in segments if s["start"] < 120]
+    if not end_buffer: 
+        print("    -> End buffer empty, falling back to forced-French segments")
+        end_buffer = [s for s in segments if s["end"] > total_duration - 120]
     
-    # Use RELATIVE indices for each block to avoid confusing the model
+    # Use absolute timestamps (in seconds) instead of relative indices — simpler for the model
     start_text = "\n".join([f"[{i}] {s['text']}" for i, s in enumerate(start_buffer)])
     end_text = "\n".join([f"[{i}] {s['text']}" for i, s in enumerate(end_buffer)])
+    
+    # Calculate actual buffer boundaries for the model to use as reference
+    start_max_time = min(120.0, start_buffer[-1]["end"] if start_buffer else 120.0)
+    end_min_time = max(0.0, total_duration - 120.0)
     
     prompt = f"""Analyze these two separate blocks of transcript segments from a French podcast.
 Identify if there are OBVIOUS ENGLISH ADS that should be removed.
 
-BLOCK 1: START OF PODCAST (Relative indices [0] to [{len(start_buffer)-1}])
+BLOCK 1: START OF PODCAST (time range: 0s to {start_max_time:.1f}s, indices [0] to [{len(start_buffer)-1}])
 {start_text}
 
-BLOCK 2: END OF PODCAST (Relative indices [0] to [{len(end_buffer)-1}])
+BLOCK 2: END OF PODCAST (time range: {end_min_time:.1f}s to {total_duration:.1f}s, indices [0] to [{len(end_buffer)-1}])
 {end_text}
 
 TASK:
-1. In BLOCK 1, find the relative index of the FIRST segment that is actual French content.
-   - If it starts in French, return 0.
-   - If it starts with an English ad, return the first French segment's index.
-2. In BLOCK 2, find the relative index of the LAST segment that is actual French content.
-   - If it ends in French, return {len(end_buffer)-1}.
-   - If there is an English ad at the very end, return the index of the last French segment.
+Return the ABSOLUTE TIMESTAMP in seconds where the actual French content STARTS at the beginning.
+- If it starts in French immediately, return 0.0 for start_time.
+- If there is an English ad at the start, return the timestamp of the first French segment.
+
+Also return the ABSOLUTE TIMESTAMP in seconds where the actual French content ENDS at the end.
+- If it ends in French, return {total_duration:.1f} for end_time.
+- If there is an English ad at the very end, return the timestamp of the last French segment.
 
 RULES:
-- ONLY cut clear English ads. 
+- ONLY cut clear English ads (text that reads like advertising/sponsorship).
 - The main podcast is in FRENCH. Keep "Bonjour", "Bienvenue", "Le Monde", etc.
-- If unsure, return 0 for start and {len(end_buffer)-1} for end.
+- If unsure about a block, use 0.0 for start_time or {total_duration:.1f} for end_time.
 
-Return ONLY a JSON object: {{"relative_start_index": X, "relative_end_index": Y}}"""
+Return ONLY a JSON object with ABSOLUTE timestamps: {{"start_time": X.XX, "end_time": Y.YY}}"""
 
     try:
         response = requests.post(
@@ -247,11 +270,19 @@ Return ONLY a JSON object: {{"relative_start_index": X, "relative_end_index": Y}
         if match:
             data = json.loads(match.group())
             
+            # Accept both absolute timestamps and relative indices for backwards compatibility
+            start_time_val = data.get("start_time", None)
+            end_time_val = data.get("end_time", None)
+            
+            if start_time_val is not None and end_time_val is not None:
+                # Model returned absolute timestamps directly
+                print(f"  -> Content isolation successful! Trimming from {float(start_time_val):.2f}s to {float(end_time_val):.2f}s")
+                return float(start_time_val), float(end_time_val)
+            
+            # Fallback: try relative indices if model returned those instead
             rel_start = int(data.get("relative_start_index", 0))
             rel_end = int(data.get("relative_end_index", len(end_buffer) - 1))
             
-            # Use timestamps from the re-transcribed buffer segments directly
-            # This is more accurate than mapping back to original (forced) segments
             start_idx = max(0, min(rel_start, len(start_buffer) - 1))
             end_idx = max(0, min(rel_end, len(end_buffer) - 1))
             
@@ -280,12 +311,18 @@ def _heuristic_ad_detection(model, audio_path, segments):
     def get_buffer_segments(start_time, end_time):
         temp_audio = f"temp_buffer_heuristic_{int(start_time)}.mp3"
         try:
-            cmd = ["ffmpeg", "-y", "-ss", str(start_time), "-i", audio_path, "-t", str(end_time - start_time), "-c", "copy", temp_audio]
+            # Use re-encoding for frame-accurate seeking (same fix as AI path)
+            cmd = ["ffmpeg", "-y", "-ss", str(start_time), "-i", audio_path, "-t", str(end_time - start_time), "-c:a", "libmp3lame", "-q:a", "2", temp_audio]
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
             gen, info = model.transcribe(temp_audio, beam_size=5, vad_filter=True)
-            buf_segs = []
-            for s in gen:
+            buf_segs = list(gen)  # Convert to list for multiple passes
+            
+            if not buf_segs:
+                print("    -> Heuristic buffer re-transcription returned empty segments")
+                return None
+            
+            for s in buf_segs:
                 buf_segs.append({"start": start_time + s.start, "end": start_time + s.end, "text": s.text})
             return buf_segs
         finally:
@@ -318,44 +355,59 @@ def _heuristic_ad_detection(model, audio_path, segments):
         text_lower = text.lower()
         french_word_count = sum(1 for w in french_words if f" {w} " in f" {text_lower} ")
         
-        # Rule 3: Common English ad phrases
+        # Rule 3: Common English words (broader detection, not just ad-specific)
+        english_words = {"the", "and", "for", "this", "with", "that", "from", 
+                        "are", "was", "were", "be", "been", "have", "has",
+                        "had", "but", "not", "all", "will", "can", "their",
+                        "your", "an", "or", "so", "if", "it", "to"}
+        english_word_count = sum(1 for w in english_words if f" {w} " in f" {text_lower} ")
+        
+        # Rule 4: Common English ad phrases
         english_ad_phrases = [
             "free", "download", "start for free", "visit", "learn more",
             "healthcare", "optum", "monday.com", "express scripts",
             "pharmacy", "medication", "side effects", "interactions",
             "shipping", "refills", "mobile app", "get started",
             "close your eyes", "focus", "relax", "breathe",
-            "open your eyes", "hello", "hi, thanks for calling"
+            "open your eyes", "hello", "hi, thanks for calling",
+            "sponsor", "sponsored", "ad", "episode"
         ]
         english_ad_count = sum(1 for p in english_ad_phrases if p.lower() in text_lower)
         
-        # Rule 4: Word count — English ads tend to be longer continuous blocks
-        word_count = len(text.split())
-        
-        # Calculate probability
+        # Calculate probability — lowered thresholds to be more sensitive
         prob = 0.0
         
         # High ASCII + no French words = suspicious (likely English)
         if ascii_ratio > 0.95 and french_word_count == 0:
-            prob += 0.6
+            prob += 0.4  # Was 0.6, now lower so short segments can still trigger
+        
+        # Has common English words — strong signal even without ad phrases
+        if english_word_count >= 2:
+            prob += min(english_word_count * 0.15, 0.3)
         
         # Has English ad phrases
         if english_ad_count > 0:
             prob += min(english_ad_count * 0.15, 0.4)
         
+        # Short text with high ASCII is more likely to be an ad snippet
+        word_count = len(text.split())
+        if word_count <= 8 and ascii_ratio > 0.9 and french_word_count == 0:
+            prob += 0.15
+        
         return min(prob, 1.0)
 
     # Detect continuous blocks of English at start
+    # Lowered threshold from 3 to 2 consecutive segments for better sensitivity
     english_block_length = 0
     first_french_idx = 0
     
     for i, seg in enumerate(start_buffer):
         prob = english_probability(seg["text"])
-        if prob > 0.5:
+        if prob > 0.4:  # Was 0.5 — lower threshold catches more English content
             english_block_length += 1
         else:
             # If we had a significant English block before this French segment, mark it
-            if english_block_length >= 3:  # At least 3 consecutive English segments = ad
+            if english_block_length >= 2:  # Was 3 — now requires only 2 consecutive
                 first_french_idx = i
                 break
             english_block_length = 0
@@ -366,10 +418,10 @@ def _heuristic_ad_detection(model, audio_path, segments):
     
     for i in range(len(end_buffer) - 1, -1, -1):
         prob = english_probability(end_buffer[i]["text"])
-        if prob > 0.5:
+        if prob > 0.4:  # Was 0.5 — lower threshold catches more English content
             english_block_length += 1
         else:
-            if english_block_length >= 3:
+            if english_block_length >= 2:  # Was 3
                 last_french_idx = i
                 break
             english_block_length = 0
