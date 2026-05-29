@@ -237,18 +237,19 @@ BLOCK 2: END OF PODCAST (time range: {end_min_time:.1f}s to {total_duration:.1f}
 TASK:
 Return the ABSOLUTE TIMESTAMP in seconds where the actual French content STARTS at the beginning.
 - If it starts in French immediately, return 0.0 for start_time.
-- If there is an English ad at the start, return the timestamp of the first French segment.
+- If there is an English ad at the start, return the timestamp of the first French segment (e.g., 15.3).
 
 Also return the ABSOLUTE TIMESTAMP in seconds where the actual French content ENDS at the end.
 - If it ends in French, return {total_duration:.1f} for end_time.
-- If there is an English ad at the very end, return the timestamp of the last French segment.
+- If there is an English ad at the very end, return the timestamp of the last French segment (e.g., 1780.5).
 
 RULES:
 - ONLY cut clear English ads (text that reads like advertising/sponsorship).
 - The main podcast is in FRENCH. Keep "Bonjour", "Bienvenue", "Le Monde", etc.
 - If unsure about a block, use 0.0 for start_time or {total_duration:.1f} for end_time.
 
-Return ONLY a JSON object with ABSOLUTE timestamps: {{"start_time": X.XX, "end_time": Y.YY}}"""
+Return ONLY a JSON object with ABSOLUTE timestamps (use real numbers like 0.0, 15.3, 1780.5):
+{{"start_time": 0.0, "end_time": {total_duration:.1f}}}"""
 
     try:
         response = requests.post(
@@ -267,32 +268,53 @@ Return ONLY a JSON object with ABSOLUTE timestamps: {{"start_time": X.XX, "end_t
         res_json = response.json()
         content = res_json['choices'][0]['message']['content']
         
-        # Extract JSON from potential markdown blocks
+        # Extract JSON from potential markdown blocks or plain text
         match = re.search(r'\{.*\}', content, re.DOTALL)
         if match:
-            data = json.loads(match.group())
+            try:
+                data = json.loads(match.group())
+            except json.JSONDecodeError as je:
+                print(f"    -> JSON parse error (raw={match.group()}): {je}")
+                # Robust fallback: extract numbers near start_time/end_time keys using regex
+                def extract_number(text, key):
+                    pattern = rf'"{key}"\s*[:=:]\s*"?([0-9]+\.?[0-9]*)'
+                    m = re.search(pattern, text)
+                    if m:
+                        return float(m.group(1))
+                    # Handle case where model returns literal placeholder like X.XX or Y.YY
+                    pattern2 = rf'"{key}"\s*[:=:]\s*"([A-Za-z]+\.[0-9]+)"'
+                    m2 = re.search(pattern2, text)
+                    if m2:
+                        return None  # Unknown format, let caller handle
+                    return None
+                
+                start_time_val = extract_number(match.group(), "start_time")
+                end_time_val = extract_number(match.group(), "end_time")
+                
+                if start_time_val is not None and end_time_val is not None:
+                    print(f"  -> Content isolation successful! Trimming from {start_time_val:.2f}s to {end_time_val:.2f}s (robust parse)")
+                    return start_time_val, end_time_val
             
-            # Accept both absolute timestamps and relative indices for backwards compatibility
-            start_time_val = data.get("start_time", None)
-            end_time_val = data.get("end_time", None)
-            
-            if start_time_val is not None and end_time_val is not None:
-                # Model returned absolute timestamps directly
-                print(f"  -> Content isolation successful! Trimming from {float(start_time_val):.2f}s to {float(end_time_val):.2f}s")
-                return float(start_time_val), float(end_time_val)
+            # Model returned absolute timestamps directly
+            if data and data.get("start_time") is not None and data.get("end_time") is not None:
+                st = float(data["start_time"])
+                et = float(data["end_time"])
+                print(f"  -> Content isolation successful! Trimming from {st:.2f}s to {et:.2f}s")
+                return st, et
             
             # Fallback: try relative indices if model returned those instead
-            rel_start = int(data.get("relative_start_index", 0))
-            rel_end = int(data.get("relative_end_index", len(end_buffer) - 1))
-            
-            start_idx = max(0, min(rel_start, len(start_buffer) - 1))
-            end_idx = max(0, min(rel_end, len(end_buffer) - 1))
-            
-            start_time = start_buffer[start_idx]["start"]
-            end_time = end_buffer[end_idx]["end"]
-            
-            print(f"  -> Content isolation successful! Trimming from {start_time:.2f}s to {end_time:.2f}s")
-            return start_time, end_time
+            if data:
+                rel_start = int(data.get("relative_start_index", 0))
+                rel_end = int(data.get("relative_end_index", len(end_buffer) - 1))
+                
+                start_idx = max(0, min(rel_start, len(start_buffer) - 1))
+                end_idx = max(0, min(rel_end, len(end_buffer) - 1))
+                
+                start_time = start_buffer[start_idx]["start"]
+                end_time = end_buffer[end_idx]["end"]
+                
+                print(f"  -> Content isolation successful! Trimming from {start_time:.2f}s to {end_time:.2f}s")
+                return start_time, end_time
     except Exception as e:
         print(f"  -> Content isolation failed: {e}")
     
