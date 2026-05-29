@@ -268,53 +268,49 @@ Return ONLY a JSON object with ABSOLUTE timestamps (use real numbers like 0.0, 1
         res_json = response.json()
         content = res_json['choices'][0]['message']['content']
         
-        # Extract JSON from potential markdown blocks or plain text
-        match = re.search(r'\{.*\}', content, re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group())
-            except json.JSONDecodeError as je:
-                print(f"    -> JSON parse error (raw={match.group()}): {je}")
-                # Robust fallback: extract numbers near start_time/end_time keys using regex
-                def extract_number(text, key):
-                    pattern = rf'"{key}"\s*[:=:]\s*"?([0-9]+\.?[0-9]*)'
-                    m = re.search(pattern, text)
-                    if m:
-                        return float(m.group(1))
-                    # Handle case where model returns literal placeholder like X.XX or Y.YY
-                    pattern2 = rf'"{key}"\s*[:=:]\s*"([A-Za-z]+\.[0-9]+)"'
-                    m2 = re.search(pattern2, text)
-                    if m2:
-                        return None  # Unknown format, let caller handle
-                    return None
-                
-                start_time_val = extract_number(match.group(), "start_time")
-                end_time_val = extract_number(match.group(), "end_time")
-                
-                if start_time_val is not None and end_time_val is not None:
-                    print(f"  -> Content isolation successful! Trimming from {start_time_val:.2f}s to {end_time_val:.2f}s (robust parse)")
-                    return start_time_val, end_time_val
+        # Extract JSON from potential markdown blocks or plain text.
+        # Strategy: try greedy match first (fast path for clean output), then fall back
+        # to extracting individual brace-delimited blocks and trying each one from last to first.
+        def try_parse_json(text):
+            """Try to parse JSON from text; return dict or None."""
+            if not text:
+                return None
+            m = re.search(r'\{.*\}', text, re.DOTALL)
+            if m:
+                try:
+                    return json.loads(m.group())
+                except json.JSONDecodeError:
+                    pass
+            # If greedy failed, find all individual {..} blocks and try last to first
+            blocks = re.findall(r'\{[^{}]*\}', text)
+            for block in reversed(blocks):
+                try:
+                    return json.loads(block)
+                except json.JSONDecodeError:
+                    continue
+            return None
+        
+        data = try_parse_json(content)
+        
+        if data is not None and data.get("start_time") is not None and data.get("end_time") is not None:
+            st = float(data["start_time"])
+            et = float(data["end_time"])
+            print(f"  -> Content isolation successful! Trimming from {st:.2f}s to {et:.2f}s")
+            return st, et
+        
+        # Fallback: try relative indices if model returned those instead
+        if data:
+            rel_start = int(data.get("relative_start_index", 0))
+            rel_end = int(data.get("relative_end_index", len(end_buffer) - 1))
             
-            # Model returned absolute timestamps directly
-            if data and data.get("start_time") is not None and data.get("end_time") is not None:
-                st = float(data["start_time"])
-                et = float(data["end_time"])
-                print(f"  -> Content isolation successful! Trimming from {st:.2f}s to {et:.2f}s")
-                return st, et
+            start_idx = max(0, min(rel_start, len(start_buffer) - 1))
+            end_idx = max(0, min(rel_end, len(end_buffer) - 1))
             
-            # Fallback: try relative indices if model returned those instead
-            if data:
-                rel_start = int(data.get("relative_start_index", 0))
-                rel_end = int(data.get("relative_end_index", len(end_buffer) - 1))
-                
-                start_idx = max(0, min(rel_start, len(start_buffer) - 1))
-                end_idx = max(0, min(rel_end, len(end_buffer) - 1))
-                
-                start_time = start_buffer[start_idx]["start"]
-                end_time = end_buffer[end_idx]["end"]
-                
-                print(f"  -> Content isolation successful! Trimming from {start_time:.2f}s to {end_time:.2f}s")
-                return start_time, end_time
+            start_time = start_buffer[start_idx]["start"]
+            end_time = end_buffer[end_idx]["end"]
+            
+            print(f"  -> Content isolation successful! Trimming from {start_time:.2f}s to {end_time:.2f}s")
+            return start_time, end_time
     except Exception as e:
         print(f"  -> Content isolation failed: {e}")
     
