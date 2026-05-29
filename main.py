@@ -257,7 +257,7 @@ Return ONLY a JSON object with ABSOLUTE timestamps (use real numbers like 0.0, 1
             json={
                 "model": active_model,
                 "messages": [
-                    {"role": "system", "content": "You are a helpful assistant that returns only JSON."},
+                    {"role": "system", "content": "Return ONLY the raw JSON object. Do NOT include reasoning text, markdown code blocks (no ```), or any extra words before/after the JSON braces. Output format: {\"start_time\": 78.0, \"end_time\": 1718.0}"},
                     {"role": "user", "content": prompt}
                 ],
                 "temperature": 0.1
