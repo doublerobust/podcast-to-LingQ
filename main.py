@@ -192,12 +192,14 @@ def isolate_language_content(model, audio_path, segments):
             
             # Transcribe without language="fr" to get natural language detection
             gen, info = model.transcribe(temp_audio, beam_size=5, vad_filter=True)
-            buf_segs = list(gen)  # Convert generator to list for multiple passes
+            whisper_segments = list(gen)  # Convert generator to list for multiple passes
             
-            if not buf_segs:
+            if not whisper_segments:
                 print(f"    -> Buffer re-transcription returned empty segments")
             
-            for s in buf_segs:
+            # Build dict list from Whisper objects (separate variable to avoid self-contamination bug)
+            buf_segs = []
+            for s in whisper_segments:
                 buf_segs.append({"start": start_time + s.start, "end": start_time + s.end, "text": s.text})
             return buf_segs if buf_segs else None
         finally:
@@ -316,15 +318,17 @@ def _heuristic_ad_detection(model, audio_path, segments):
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
             gen, info = model.transcribe(temp_audio, beam_size=5, vad_filter=True)
-            buf_segs = list(gen)  # Convert to list for multiple passes
+            whisper_segments = list(gen)  # Convert to list for multiple passes
             
-            if not buf_segs:
+            if not whisper_segments:
                 print("    -> Heuristic buffer re-transcription returned empty segments")
                 return None
             
-            for s in buf_segs:
+            # Build dict list from Whisper objects (separate variable to avoid self-contamination bug)
+            buf_segs = []
+            for s in whisper_segments:
                 buf_segs.append({"start": start_time + s.start, "end": start_time + s.end, "text": s.text})
-            return buf_segs
+            return buf_segs if buf_segs else None
         finally:
             if os.path.exists(temp_audio): os.remove(temp_audio)
 
